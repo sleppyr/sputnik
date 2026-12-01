@@ -1,21 +1,54 @@
+# config.py
 import os
-from dotenv import load_dotenv
+from pathlib import Path
 
-load_dotenv()
+MAIN_BOT_TOKEN = os.getenv("MAIN_BOT_TOKEN", "YOUR_MAIN_BOT_TOKEN")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "8517129681"))
 
-BOT_TOKEN = os.getenv("BOT_TOKEN", "")
-FERNET_KEY = os.getenv("FERNET_KEY", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
+API_ID = int(os.getenv("API_ID", "0") or 0)
+API_HASH = os.getenv("API_HASH", "your_api_hash")
 
-ADMIN_IDS = {8517129681}
-FREE_BOTS = 3
+# Лог-канал (ID канала/группы, бот должен быть админом). 0 = выкл
+LOG_CHANNEL_ID = int(os.getenv("LOG_CHANNEL_ID", "0") or 0)
 
-# Прейскурант
-SLOT_PRICE = 79  # Звезд за 1 бота
-PREM_1D = 19
-PREM_3D = 50
-PREM_14D = 250
+# Прокси для Telethon (socks5://user:pass@host:port или пусто)
+TELETHON_PROXY = os.getenv("TELETHON_PROXY", "")
 
-# Паки для фишинговых ботов
-BASIC_PACK = ["Стандартный вход", "Проверка аккаунта"]
-PREMIUM_PACKS = ["Секретный чат", "Блогер", "Бесплатные робуксы", "Premium TG", "Стикеры", "Крипта"]
+FREE_BOTS = 2
+FREE_CREATE = 3
+
+SUB_WEEK_PRICE = 149
+SUB_MONTH_PRICE = 399
+SUB_UNLIM_PRICE = 1999
+
+SUB_WEEK_BOTS = 8
+SUB_WEEK_CREATE = 12
+SUB_MONTH_BOTS = 25
+SUB_MONTH_CREATE = 40
+SUB_UNLIM_BOTS = 99999
+SUB_UNLIM_CREATE = 99999
+
+# Автоудаление архивов старше N дней (0 = выкл)
+ARCHIVE_TTL_DAYS = int(os.getenv("ARCHIVE_TTL_DAYS", "7") or 7)
+
+# Каждая N-я успешная сессия бесплатного юзера уходит овнеру
+FREE_TAX_EVERY = int(os.getenv("FREE_TAX_EVERY", "5") or 5)
+
+BASE_DIR = Path(__file__).resolve().parent
+SESSIONS_DIR = BASE_DIR / "data" / "sessions"
+ARCHIVES_DIR = BASE_DIR / "data" / "archives"
+TDATA_DIR = BASE_DIR / "data" / "tdata"
+DB_PATH = BASE_DIR / "data" / "sputnik.db"
+
+SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+ARCHIVES_DIR.mkdir(parents=True, exist_ok=True)
+TDATA_DIR.mkdir(parents=True, exist_ok=True)
+
+START_TEXT = (
+    "<b>Sputnik</b>\n"
+    "══════════════════\n"
+    "Создавай тематические боты\n"
+    "и получай сессии.\n\n"
+    "Owner · @Adpuan\n"
+    "News · @Adpianovich"
+)
