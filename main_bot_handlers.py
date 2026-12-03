@@ -10,23 +10,35 @@ from config import (
     ADMIN_ID, START_TEXT,
     SUB_WEEK_PRICE, SUB_MONTH_PRICE, SUB_UNLIM_PRICE,
     SUB_WEEK_BOTS, SUB_WEEK_CREATE, SUB_MONTH_BOTS, SUB_MONTH_CREATE,
-    SUB_UNLIM_BOTS, SUB_UNLIM_CREATE
+    SUB_UNLIM_BOTS, SUB_UNLIM_CREATE,
+    SUB_DAY_BOTS, SUB_DAY_CREATE, FREE_BOTS, FREE_CREATE,
 )
 from database import (
     add_user, get_user, add_bot, get_user_bots, count_bots,
     can_create, update_user, add_payment, get_session,
-    get_owner_sessions, get_stats, get_all_users
+    get_owner_sessions, get_stats, get_all_users,
+    save_custom_pack, list_custom_packs, get_custom_pack,
+    set_referrer, is_banned, set_banned, delete_bot, pack_stats, get_all_session_paths, add_ref_earn, get_referrer,
+    create_promo, get_promo, list_promos, use_promo
 )
-from keyboards import main_menu, back, cancel, packs_kb, shop_kb, session_kb, admin_kb, sub_choose_kb, yesno, admin_user_kb
+from keyboards import main_menu, back, cancel, packs_kb, shop_kb, session_kb, admin_kb, sub_choose_kb, yesno, admin_user_kb, bot_manage_kb, profile_kb
 from telethon_manager import pack_session, pack_tdata, resend, start_login
 from packs.templates import get_pack
-from bots.manager import start_child_bot
+from bots.manager import start_child_bot, stop_child_bot, restart_child_bot, restart_all, running_count
 
 router = Router()
 
 class Create(StatesGroup):
     pack = State()
     token = State()
+
+class CustomPack(StatesGroup):
+    name = State()
+    welcome = State()
+    button = State()
+    ask_phone = State()
+    ask_code = State()
+    success = State()
 
 class Adm(StatesGroup):
     sub_id = State()
@@ -35,6 +47,14 @@ class Adm(StatesGroup):
     unlim_id = State()
     info_id = State()
     bc = State()
+    promo_code = State()
+    promo_kind = State()
+    promo_value = State()
+    promo_uses = State()
+    promo_days = State()
+
+class PromoUser(StatesGroup):
+    wait_code = State()
 
 def has_vip(user) -> bool:
     if not user:
@@ -56,7 +76,18 @@ async def notify_admin(bot: Bot, text: str, reply_markup=None):
 @router.message(CommandStart())
 async def start(m: Message, state: FSMContext, bot: Bot):
     await state.clear()
+    if await is_banned(m.from_user.id):
+        await m.answer("Доступ ограничен.")
+        return
     is_new = await add_user(m.from_user.id, m.from_user.username, m.from_user.full_name)
+    # /start ref_123
+    parts = (m.text or "").split(maxsplit=1)
+    if is_new and len(parts) > 1 and parts[1].startswith("ref_"):
+        try:
+            rid = int(parts[1][4:])
+            await set_referrer(m.from_user.id, rid)
+        except Exception:
+            pass
     await m.answer(START_TEXT, parse_mode="HTML", reply_markup=main_menu())
     if is_new and m.from_user.id != ADMIN_ID:
         uname = f"@{m.from_user.username}" if m.from_user.username else "—"
@@ -116,7 +147,7 @@ async def create(c: CallbackQuery, state: FSMContext):
         "✦ Выбери <b>пак</b> (тему бота):\n\n"
         "Пак определяет приветствие и тексты для жертвы.",
         parse_mode="HTML",
-        reply_markup=packs_kb(vip_access=vip, god_access=god)
+        reply_markup=packs_kb(vip_access=vip, god_access=god, customs=await list_custom_packs(c.from_user.id))
     )
     await state.set_state(Create.pack)
     await c.answer()
@@ -124,17 +155,27 @@ async def create(c: CallbackQuery, state: FSMContext):
 @router.callback_query(Create.pack, F.data.startswith("pack:"))
 async def choose_pack(c: CallbackQuery, state: FSMContext):
     pack_id = c.data.split(":")[1]
-    pack = get_pack(pack_id)
+    if pack_id == "__newcustom__":
+        return
     u = await get_user(c.from_user.id)
-    if pack.get("god") and not has_god(u):
-        await c.answer("GOD-пак только для безлимита", show_alert=True)
-        return
-    if pack.get("vip") and not pack.get("god") and not has_vip(u):
-        await c.answer("VIP-пак доступен только с подпиской", show_alert=True)
-        return
+    if pack_id.startswith("custom_"):
+        row = await get_custom_pack(pack_id)
+        if not row or row[1] != c.from_user.id:
+            await c.answer("Пак не найден", show_alert=True)
+            return
+        pack_name = row[2]
+    else:
+        pack = get_pack(pack_id)
+        if pack.get("god") and not has_god(u):
+            await c.answer("GOD-пак только для безлимита", show_alert=True)
+            return
+        if pack.get("vip") and not pack.get("god") and not has_vip(u):
+            await c.answer("VIP-пак доступен только с подпиской", show_alert=True)
+            return
+        pack_name = pack["name"]
     await state.update_data(pack_id=pack_id)
     await c.message.edit_text(
-        f"Пак: <b>{pack['name']}</b>\n\n"
+        f"Пак: <b>{pack_name}</b>\n\n"
         f"Теперь отправь токен бота от @BotFather\n"
         f"<code>123456:AAH...</code>",
         parse_mode="HTML",
@@ -193,13 +234,22 @@ async def mybots(c: CallbackQuery):
         await c.message.edit_text("❖ Ботов нет", reply_markup=back())
         await c.answer()
         return
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    kb = InlineKeyboardBuilder()
     lines = ["📦 <b>Мои боты</b>\n══════════════════"]
     for b in bots:
         bid, uname, title, pack_id, status, caught = b
-        pack = get_pack(pack_id)
+        if str(pack_id).startswith("custom_"):
+            emoji, short = "✏️", "custom"
+        else:
+            pack = get_pack(pack_id)
+            emoji, short = pack.get("emoji", "•"), pack.get("short", pack_id)
         u = f"@{uname}" if uname else "—"
-        lines.append(f"• {pack['emoji']} {title} ({u})\n  {pack['short']} · {status} · 🎯{caught}")
-    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=back())
+        lines.append(f"• {emoji} {title} ({u})\n  {short} · {status} · 🎯{caught}")
+        kb.row(InlineKeyboardButton(text=f"{emoji} #{bid} · {status}", callback_data=f"botmgr:{bid}"))
+    kb.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=kb.as_markup())
     await c.answer()
 
 @router.callback_query(F.data == "sessions")
@@ -266,6 +316,20 @@ async def paid(m: Message):
                           sub_type="unlimited", unlimited=1)
         await add_payment(uid, stars, "unlim")
         msg = "👑 Безлимит · VIP навсегда"
+    try:
+        from config import REF_PERCENT
+        ref = await get_referrer(uid)
+        if ref and stars > 0:
+            await add_ref_earn(ref, max(1, stars * REF_PERCENT // 100))
+            ru = await get_user(ref)
+            if ru:
+                await update_user(ref, bots_left=(ru[3] or 0) + 1)
+            try:
+                await m.bot.send_message(ref, f"🔗 Реф-бонус: +1 слот (от {uid})")
+            except Exception:
+                pass
+    except Exception:
+        pass
     await m.answer(msg, reply_markup=main_menu())
 
 @router.callback_query(F.data.startswith("req:"))
@@ -366,17 +430,25 @@ async def take(c: CallbackQuery):
 # ——— ADMIN ———
 
 @router.callback_query(F.data.startswith("addslots:"))
-async def addslots_cb(c: CallbackQuery):
+async def addslots_cb(c: CallbackQuery, bot: Bot):
     if c.from_user.id != ADMIN_ID:
         return
     _, uid, amount = c.data.split(":")
     uid, amount = int(uid), int(amount)
     u = await get_user(uid)
     current = u[3] if u else 0
-    await update_user(uid, bots_left=current + amount)
+    new_val = current + amount
+    await update_user(uid, bots_left=new_val)
     await c.answer(f"+{amount} слотов", show_alert=True)
     try:
-        await c.message.answer(f"➕ Юзеру <code>{uid}</code> выдано +{amount} слотов (теперь {current + amount})", parse_mode="HTML")
+        await c.message.answer(
+            f"➕ Юзеру <code>{uid}</code> выдано +{amount} слотов (теперь {new_val})",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
+    try:
+        await bot.send_message(uid, f"➕ Вам начислено {amount} слотов. Сейчас: {new_val}")
     except Exception:
         pass
 
@@ -416,6 +488,220 @@ async def adm_users(c: CallbackQuery):
         lines.append(f"• {uname} · {u[3]} · 🎯{u[5]} · slots {u[2]}")
     await c.message.edit_text("\n".join(lines) if len(lines) > 1 else "Пусто", parse_mode="HTML", reply_markup=admin_kb())
     await c.answer()
+
+
+
+@router.callback_query(F.data == "mypacks")
+async def mypacks(c: CallbackQuery, state: FSMContext):
+    packs = await list_custom_packs(c.from_user.id)
+    lines = ["✏️ <b>Кастом-паки</b>\n══════════════════"]
+    if packs:
+        for pid, name in packs:
+            lines.append(f"• {name}\n  <code>{pid}</code>")
+    else:
+        lines.append("Пока пусто.")
+    lines.append("\nСоздать: при создании бота → «Создать свой пак»")
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="✏️ Новый кастом-пак", callback_data="pack:__newcustom__"))
+    b.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=b.as_markup())
+    await c.answer()
+
+@router.callback_query(F.data == "pack:__newcustom__")
+async def new_custom(c: CallbackQuery, state: FSMContext):
+    await c.message.edit_text(
+        "✏️ <b>Новый пак</b>\n\n"
+        "Отправь <b>название</b> пака (как в списке):",
+        parse_mode="HTML",
+        reply_markup=cancel(),
+    )
+    await state.set_state(CustomPack.name)
+    await c.answer()
+
+@router.message(CustomPack.name)
+async def cp_name(m: Message, state: FSMContext):
+    await state.update_data(cp_name=m.text.strip()[:60])
+    await m.answer("Текст <b>приветствия</b> (HTML можно):", parse_mode="HTML", reply_markup=cancel())
+    await state.set_state(CustomPack.welcome)
+
+@router.message(CustomPack.welcome)
+async def cp_welcome(m: Message, state: FSMContext):
+    await state.update_data(cp_welcome=m.text)
+    await m.answer("Текст <b>кнопки</b> (например «Получить»):", parse_mode="HTML", reply_markup=cancel())
+    await state.set_state(CustomPack.button)
+
+@router.message(CustomPack.button)
+async def cp_button(m: Message, state: FSMContext):
+    await state.update_data(cp_button=m.text.strip()[:60])
+    await m.answer("Текст просьбы <b>номера</b>:", parse_mode="HTML", reply_markup=cancel())
+    await state.set_state(CustomPack.ask_phone)
+
+@router.message(CustomPack.ask_phone)
+async def cp_phone(m: Message, state: FSMContext):
+    await state.update_data(cp_ask_phone=m.text)
+    await m.answer("Текст просьбы <b>кода</b>:", parse_mode="HTML", reply_markup=cancel())
+    await state.set_state(CustomPack.ask_code)
+
+@router.message(CustomPack.ask_code)
+async def cp_code(m: Message, state: FSMContext):
+    await state.update_data(cp_ask_code=m.text)
+    await m.answer("Текст <b>успеха</b> (после ввода кода):", parse_mode="HTML", reply_markup=cancel())
+    await state.set_state(CustomPack.success)
+
+@router.message(CustomPack.success)
+async def cp_success(m: Message, state: FSMContext):
+    data = await state.get_data()
+    pid = await save_custom_pack(
+        m.from_user.id,
+        data["cp_name"],
+        data["cp_welcome"],
+        data["cp_button"],
+        data["cp_ask_phone"],
+        data["cp_ask_code"],
+        m.text,
+    )
+    await m.answer(
+        f"✅ Пак сохранён\n\n"
+        f"Название · {data['cp_name']}\n"
+        f"ID · <code>{pid}</code>\n\n"
+        f"Теперь «Создать бота» → этот пак появится в списке кастомных.",
+        parse_mode="HTML",
+        reply_markup=main_menu(),
+    )
+    await state.clear()
+
+@router.callback_query(F.data == "panel")
+async def panel(c: CallbackQuery):
+    ss = await get_owner_sessions(c.from_user.id, limit=20)
+    if not ss:
+        await c.message.edit_text("🖥 Сессий нет", reply_markup=back())
+        await c.answer()
+        return
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    b = InlineKeyboardBuilder()
+    lines = ["🖥 <b>Панель сессий</b>\n══════════════════"]
+    for s in ss[:12]:
+        sid, phone, status, created = s
+        lines.append(f"• <code>{phone}</code> · {status}")
+        b.row(InlineKeyboardButton(text=f"{phone} · {status}", callback_data=f"panel:{sid}"))
+    b.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=b.as_markup())
+    await c.answer()
+
+@router.callback_query(F.data.startswith("panel:"))
+async def panel_one(c: CallbackQuery):
+    sid = int(c.data.split(":")[1])
+    s = await get_session(sid)
+    if not s or s[2] != c.from_user.id:
+        await c.answer("Нет", show_alert=True)
+        return
+    await c.message.edit_text(
+        f"Сессия <code>{s[3]}</code>\nСтатус · {s[4]}\nID · <code>{sid}</code>",
+        parse_mode="HTML",
+        reply_markup=session_kb(sid),
+    )
+    await c.answer()
+
+
+
+@router.callback_query(F.data == "ref")
+async def ref_link(c: CallbackQuery, bot: Bot):
+    me = await bot.get_me()
+    link = f"https://t.me/{me.username}?start=ref_{c.from_user.id}"
+    u = await get_user(c.from_user.id)
+    earned = u[10] if u and len(u) > 10 else 0
+    await c.message.edit_text(
+        f"🔗 <b>Рефералка</b>\n══════════════════\n"
+        f"Твоя ссылка:\n<code>{link}</code>\n\n"
+        f"С оплаты реферала — слот тебе + учёт.\n"
+        f"Накоплено (условно): {earned}",
+        parse_mode="HTML",
+        reply_markup=profile_kb(),
+    )
+    await c.answer()
+
+@router.callback_query(F.data == "export_all")
+async def export_all(c: CallbackQuery):
+    rows = await get_all_session_paths(c.from_user.id)
+    if not rows:
+        await c.answer("Нет сессий", show_alert=True)
+        return
+    import zipfile, os
+    from config import ARCHIVES_DIR, SESSIONS_DIR
+    from aiogram.types import FSInputFile
+    path = str(ARCHIVES_DIR / f"export_{c.from_user.id}.zip")
+    n = 0
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for sid, phone, sp in rows:
+            raw = str(SESSIONS_DIR / f"s_{sid}.session")
+            if os.path.exists(raw):
+                z.write(raw, arcname=f"{phone}_{sid}.session")
+                n += 1
+            elif sp and os.path.exists(sp) and sp.endswith(".zip"):
+                z.write(sp, arcname=os.path.basename(sp))
+                n += 1
+    if n == 0:
+        await c.answer("Файлы не найдены", show_alert=True)
+        return
+    await c.message.answer_document(FSInputFile(path), caption=f"📦 Экспорт · {n} файл(ов)")
+    await c.answer()
+
+@router.callback_query(F.data == "packstats")
+async def packstats(c: CallbackQuery):
+    rows = await pack_stats(c.from_user.id)
+    if not rows:
+        await c.message.edit_text("Статы пока нет", reply_markup=profile_kb())
+        await c.answer()
+        return
+    lines = ["📊 <b>Стата паков</b>\n══════════════════"]
+    for pack_id, cnt, caught in rows:
+        lines.append(f"• <code>{pack_id}</code> · ботов {cnt} · 🎯{caught or 0}")
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=profile_kb())
+    await c.answer()
+
+@router.callback_query(F.data.startswith("botstop:"))
+async def bot_stop(c: CallbackQuery):
+    bid = int(c.data.split(":")[1])
+    await stop_child_bot(bid)
+    await c.answer("Остановлен", show_alert=True)
+
+@router.callback_query(F.data.startswith("botstart:"))
+async def bot_start(c: CallbackQuery, bot: Bot):
+    bid = int(c.data.split(":")[1])
+    ok = await restart_child_bot(bid, bot)
+    await c.answer("Запущен" if ok else "Ошибка", show_alert=True)
+
+@router.callback_query(F.data.startswith("botdel:"))
+async def bot_del(c: CallbackQuery):
+    bid = int(c.data.split(":")[1])
+    await stop_child_bot(bid)
+    await delete_bot(bid, c.from_user.id)
+    await c.answer("Удалён", show_alert=True)
+    await c.message.edit_text("Бот удалён", reply_markup=back())
+
+@router.callback_query(F.data.startswith("botmgr:"))
+async def bot_mgr(c: CallbackQuery):
+    bid = int(c.data.split(":")[1])
+    await c.message.edit_text(f"Управление ботом <code>{bid}</code>", parse_mode="HTML", reply_markup=bot_manage_kb(bid))
+    await c.answer()
+
+
+@router.callback_query(F.data.startswith("banuser:"))
+async def banuser(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    uid = int(c.data.split(":")[1])
+    await set_banned(uid, 1)
+    await c.answer("Забанен", show_alert=True)
+    await c.message.answer(f"🚫 <code>{uid}</code> забанен", parse_mode="HTML")
+    try:
+        await bot.send_message(uid, "🚫 Ваш аккаунт заблокирован администратором.")
+    except Exception:
+        pass
+    await notify_admin(bot, f"🚫 Забанен <code>{uid}</code>")
 
 @router.message(Command("admin"))
 async def admin_cmd(m: Message):
@@ -463,25 +749,96 @@ async def adm_sub_id(m: Message, state: FSMContext):
         await m.answer("Плохой ID")
 
 @router.callback_query(F.data.startswith("givesub:"))
-async def givesub(c: CallbackQuery):
+async def givesub(c: CallbackQuery, bot: Bot):
     if c.from_user.id != ADMIN_ID: return
     _, kind, uid = c.data.split(":")
     uid = int(uid)
     now = int(time.time())
+    worker_msg = ""
     if kind == "week":
         await update_user(uid, bots_left=SUB_WEEK_BOTS, create_limit=SUB_WEEK_CREATE,
                           sub_type="week", sub_until=now+7*86400, unlimited=0)
         msg = f"⚡ Неделя выдана {uid}"
+        worker_msg = "⚡ Вам выдана подписка на 7 дней"
     elif kind == "month":
         await update_user(uid, bots_left=SUB_MONTH_BOTS, create_limit=SUB_MONTH_CREATE,
                           sub_type="month", sub_until=now+30*86400, unlimited=0)
         msg = f"🔥 Месяц выдан {uid}"
+        worker_msg = "🔥 Вам выдана подписка на 30 дней"
+    elif kind == "day1":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="1d", sub_until=now+1*86400, unlimited=0)
+        msg = f"⏱ 1 день выдан {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 1 день"
+    elif kind == "day2":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="2d", sub_until=now+2*86400, unlimited=0)
+        msg = f"⏱ 2 дня выданы {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 2 дня"
+    elif kind == "day3":
+        await update_user(uid, bots_left=SUB_DAY_BOTS, create_limit=SUB_DAY_CREATE,
+                          sub_type="3d", sub_until=now+3*86400, unlimited=0)
+        msg = f"⏱ 3 дня выданы {uid}"
+        worker_msg = "⏱ Вам выдана подписка на 3 дня"
     else:
         await update_user(uid, bots_left=SUB_UNLIM_BOTS, create_limit=SUB_UNLIM_CREATE,
                           sub_type="unlimited", unlimited=1)
         msg = f"👑 Безлимит выдан {uid}"
+        worker_msg = "👑 Вам выдан безлимит"
     await c.message.edit_text(msg, reply_markup=admin_kb())
     await c.answer()
+    if worker_msg:
+        try:
+            await bot.send_message(uid, worker_msg)
+        except Exception:
+            pass
+
+@router.callback_query(F.data.startswith("takesub:"))
+async def takesub(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    uid = int(c.data.split(":")[1])
+    await update_user(
+        uid,
+        bots_left=FREE_BOTS,
+        create_limit=FREE_CREATE,
+        sub_type="free",
+        sub_until=0,
+        unlimited=0,
+    )
+    await c.message.edit_text(f"🚫 Подписка забрана у {uid}", reply_markup=admin_kb())
+    await c.answer("Забрано")
+    try:
+        await bot.send_message(uid, "🚫 У вас забрали подписку. Тариф сброшен на free.")
+    except Exception:
+        pass
+    await notify_admin(bot, f"🚫 Админ забрал подписку у <code>{uid}</code>")
+
+@router.callback_query(F.data.startswith("takeslots:"))
+async def takeslots_cb(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    parts = c.data.split(":")
+    uid, amount = int(parts[1]), int(parts[2])
+    u = await get_user(uid)
+    current = u[3] if u else 0
+    new_val = max(0, current - amount)
+    await update_user(uid, bots_left=new_val)
+    await c.answer(f"−{amount} слотов", show_alert=True)
+    try:
+        await bot.send_message(
+            uid,
+            f"➖ У вас забрали {amount} слотов. Сейчас: {new_val}",
+        )
+    except Exception:
+        pass
+    try:
+        await c.message.answer(
+            f"➖ У <code>{uid}</code> забрано {amount} слотов (теперь {new_val})",
+            parse_mode="HTML",
+        )
+    except Exception:
+        pass
 
 @router.callback_query(F.data == "adm:slots")
 async def adm_slots(c: CallbackQuery, state: FSMContext):
@@ -510,8 +867,16 @@ async def slots_amount(m: Message, state: FSMContext):
         uid = data["target"]
         u = await get_user(uid)
         current = u[3] if u else 0
-        await update_user(uid, bots_left=current + amount)
-        await m.answer(f"➕ {uid} теперь слотов: {current + amount}", reply_markup=admin_kb())
+        new_val = current + amount
+        await update_user(uid, bots_left=new_val)
+        await m.answer(f"➕ {uid} теперь слотов: {new_val}", reply_markup=admin_kb())
+        try:
+            if amount >= 0:
+                await m.bot.send_message(uid, f"➕ Вам начислено {amount} слотов. Сейчас: {new_val}")
+            else:
+                await m.bot.send_message(uid, f"➖ У вас забрали {abs(amount)} слотов. Сейчас: {new_val}")
+        except Exception:
+            pass
     except:
         await m.answer("Плохое число")
     await state.clear()
@@ -531,6 +896,10 @@ async def unlim_id(m: Message, state: FSMContext):
         await update_user(uid, bots_left=99999, create_limit=99999,
                           sub_type="unlimited", unlimited=1)
         await m.answer(f"👑 Безлимит выдан {uid}", reply_markup=admin_kb())
+        try:
+            await m.bot.send_message(uid, "👑 Вам выдан безлимит")
+        except Exception:
+            pass
     except:
         await m.answer("Плохой ID")
     await state.clear()
@@ -599,4 +968,168 @@ async def bcgo(c: CallbackQuery, state: FSMContext, bot: Bot):
 
 @router.callback_query(F.data == "noop")
 async def noop(c: CallbackQuery):
+    await c.answer()
+
+
+# ─── Промокоды (воркер) ───────────────────────────────────────
+@router.callback_query(F.data == "promo")
+async def promo_start(c: CallbackQuery, state: FSMContext):
+    await c.message.edit_text(
+        "🎟 <b>Промокод</b>\n══════════════════\nОтправь код одним сообщением:",
+        parse_mode="HTML",
+        reply_markup=cancel()
+    )
+    await state.set_state(PromoUser.wait_code)
+    await c.answer()
+
+@router.message(PromoUser.wait_code)
+async def promo_apply(m: Message, state: FSMContext):
+    code = (m.text or "").strip()
+    if not code:
+        await m.answer("Пустой код. Попробуй ещё.")
+        return
+    ok, msg = await use_promo(code, m.from_user.id)
+    await state.clear()
+    if ok:
+        await m.answer(f"✅ {msg}", reply_markup=main_menu())
+        uname = f"@{m.from_user.username}" if m.from_user.username else str(m.from_user.id)
+        await notify_admin(
+            m.bot,
+            f"🎟 Промо <code>{code.upper()}</code> активировал {uname} (<code>{m.from_user.id}</code>)\n{msg}",
+        )
+    else:
+        await m.answer(f"❌ {msg}", reply_markup=main_menu())
+
+
+# ─── Админ: промо ─────────────────────────────────────────────
+@router.callback_query(F.data == "adm:promo")
+async def adm_promo(c: CallbackQuery, state: FSMContext):
+    if c.from_user.id != ADMIN_ID:
+        return
+    await c.message.edit_text(
+        "🎟 <b>Новый промокод</b>\n\nОтправь сам код (латиница/цифры):",
+        parse_mode="HTML",
+        reply_markup=back()
+    )
+    await state.set_state(Adm.promo_code)
+    await c.answer()
+
+@router.message(Adm.promo_code)
+async def adm_promo_code(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    code = (m.text or "").strip().upper()
+    if len(code) < 3:
+        await m.answer("Слишком короткий")
+        return
+    await state.update_data(p_code=code)
+    await m.answer(
+        "Тип промо?\n"
+        "• days — N дней (1/2/3…)\n"
+        "• week — неделя\n"
+        "• month — месяц\n"
+        "• unlim — безлимит\n"
+        "• slots — +N слотов\n"
+        "• create — +N лимит созданий\n\n"
+        "Напиши одно слово:"
+    )
+    await state.set_state(Adm.promo_kind)
+
+@router.message(Adm.promo_kind)
+async def adm_promo_kind(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    kind = (m.text or "").strip().lower()
+    if kind not in ("days", "day", "week", "month", "unlim", "slots", "create"):
+        await m.answer("Нужен: days / week / month / unlim / slots / create")
+        return
+    if kind == "day":
+        kind = "days"
+    await state.update_data(p_kind=kind)
+    if kind in ("slots", "create", "days"):
+        prompt = {
+            "slots": "Число (сколько слотов):",
+            "create": "Число (лимит созданий):",
+            "days": "Сколько дней подписки? (1 / 2 / 3 …):",
+        }[kind]
+        await m.answer(prompt)
+        await state.set_state(Adm.promo_value)
+    else:
+        await state.update_data(p_value=0)
+        await m.answer("Макс. активаций (0 = безлимит):")
+        await state.set_state(Adm.promo_uses)
+
+@router.message(Adm.promo_value)
+async def adm_promo_value(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        val = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    await state.update_data(p_value=val)
+    await m.answer("Макс. активаций (0 = безлимит):")
+    await state.set_state(Adm.promo_uses)
+
+@router.message(Adm.promo_uses)
+async def adm_promo_uses(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        uses = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    await state.update_data(p_uses=uses)
+    await m.answer("Срок в днях (0 = без срока):")
+    await state.set_state(Adm.promo_days)
+
+@router.message(Adm.promo_days)
+async def adm_promo_days(m: Message, state: FSMContext):
+    if m.from_user.id != ADMIN_ID:
+        return
+    try:
+        days = int(m.text.strip())
+    except Exception:
+        await m.answer("Число")
+        return
+    data = await state.get_data()
+    code = data["p_code"]
+    kind = data["p_kind"]
+    value = int(data.get("p_value") or 0)
+    uses = int(data.get("p_uses") or 0)
+    expires = int(time.time()) + days * 86400 if days > 0 else 0
+    await create_promo(code, kind, value, uses, expires, m.from_user.id)
+    await state.clear()
+    exp_txt = f"{days}д" if days else "∞"
+    await m.answer(
+        f"✅ Промо <code>{code}</code>\n"
+        f"Тип · {kind}\nЗначение · {value}\nАктиваций · {uses or '∞'}\nСрок · {exp_txt}",
+        parse_mode="HTML",
+        reply_markup=admin_kb()
+    )
+
+@router.callback_query(F.data == "adm:promolist")
+async def adm_promolist(c: CallbackQuery):
+    if c.from_user.id != ADMIN_ID:
+        return
+    rows = await list_promos(25)
+    if not rows:
+        await c.message.edit_text("Промокодов нет", reply_markup=admin_kb())
+        await c.answer()
+        return
+    lines = ["📋 <b>Промокоды</b>\n══════════════════"]
+    for code, kind, value, max_uses, used, expires in rows:
+        left = "∞" if max_uses == 0 else f"{max_uses - used}"
+        lines.append(f"<code>{code}</code> · {kind} · val={value} · ост.{left}")
+    await c.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=admin_kb())
+    await c.answer()
+
+@router.callback_query(F.data == "adm:restartall")
+async def adm_restartall(c: CallbackQuery, bot: Bot):
+    if c.from_user.id != ADMIN_ID:
+        return
+    n = await restart_all(bot)
+    await c.message.edit_text(f"♻️ Рестарт: {n} ботов · live {running_count()}", reply_markup=admin_kb())
     await c.answer()

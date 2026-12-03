@@ -15,6 +15,11 @@ def main_menu():
         InlineKeyboardButton(text="🛒 Магазин", callback_data="shop"),
         InlineKeyboardButton(text="👤 Профиль", callback_data="profile")
     )
+    b.row(
+        InlineKeyboardButton(text="🎟 Промокод", callback_data="promo"),
+        InlineKeyboardButton(text="✏️ Мои паки", callback_data="mypacks")
+    )
+    b.row(InlineKeyboardButton(text="🖥 Панель сессий", callback_data="panel"))
     return b.as_markup()
 
 def back():
@@ -27,7 +32,7 @@ def cancel():
     b.row(InlineKeyboardButton(text="« Отмена", callback_data="main"))
     return b.as_markup()
 
-def packs_kb(vip_access: bool = False, god_access: bool = False):
+def packs_kb(vip_access: bool = False, god_access: bool = False, customs: list | None = None):
     b = InlineKeyboardBuilder()
     b.row(InlineKeyboardButton(text="—— Обычные ——", callback_data="noop"))
     for p in list_free_packs():
@@ -42,6 +47,11 @@ def packs_kb(vip_access: bool = False, god_access: bool = False):
         b.row(InlineKeyboardButton(text="—— ⭐ GOD (безлимит) ——", callback_data="noop"))
         for p in list_god_packs():
             b.row(InlineKeyboardButton(text=p["name"], callback_data=f"pack:{p['id']}"))
+    if customs:
+        b.row(InlineKeyboardButton(text="—— Кастом ——", callback_data="noop"))
+        for pid, name in customs[:20]:
+            b.row(InlineKeyboardButton(text=f"✏️ {name}", callback_data=f"pack:{pid}"))
+    b.row(InlineKeyboardButton(text="✏️ Создать свой пак", callback_data="pack:__newcustom__"))
     b.row(InlineKeyboardButton(text="« Отмена", callback_data="main"))
     return b.as_markup()
 
@@ -94,16 +104,27 @@ def admin_kb():
         InlineKeyboardButton(text="➕ Слоты", callback_data="adm:slots"),
         InlineKeyboardButton(text="👑 Безлимит", callback_data="adm:unlim"),
     )
+    b.row(
+        InlineKeyboardButton(text="🎟 Создать промо", callback_data="adm:promo"),
+        InlineKeyboardButton(text="📋 Список промо", callback_data="adm:promolist"),
+    )
     b.row(InlineKeyboardButton(text="🔍 Инфо по ID", callback_data="adm:info"))
     b.row(InlineKeyboardButton(text="👥 Последние юзеры", callback_data="adm:users"))
+    b.row(InlineKeyboardButton(text="♻️ Рестарт всех ботов", callback_data="adm:restartall"))
     b.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
     return b.as_markup()
 
 def sub_choose_kb(uid: int):
     b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="⏱ 1 день", callback_data=f"givesub:day1:{uid}"),
+        InlineKeyboardButton(text="⏱ 2 дня", callback_data=f"givesub:day2:{uid}"),
+        InlineKeyboardButton(text="⏱ 3 дня", callback_data=f"givesub:day3:{uid}"),
+    )
     b.row(InlineKeyboardButton(text="⚡ Неделя", callback_data=f"givesub:week:{uid}"))
     b.row(InlineKeyboardButton(text="🔥 Месяц", callback_data=f"givesub:month:{uid}"))
     b.row(InlineKeyboardButton(text="👑 Безлимит", callback_data=f"givesub:unlim:{uid}"))
+    b.row(InlineKeyboardButton(text="🚫 Забрать подписку", callback_data=f"takesub:{uid}"))
     b.row(InlineKeyboardButton(text="« Назад", callback_data="adm:menu"))
     return b.as_markup()
 
@@ -120,12 +141,41 @@ def admin_user_kb(uid: int):
     """Быстрые действия по воркеру из уведомления."""
     b = InlineKeyboardBuilder()
     b.row(
+        InlineKeyboardButton(text="⏱ 1д", callback_data=f"givesub:day1:{uid}"),
+        InlineKeyboardButton(text="⏱ 2д", callback_data=f"givesub:day2:{uid}"),
+        InlineKeyboardButton(text="⏱ 3д", callback_data=f"givesub:day3:{uid}"),
+    )
+    b.row(
         InlineKeyboardButton(text="⚡ Неделя", callback_data=f"givesub:week:{uid}"),
         InlineKeyboardButton(text="🔥 Месяц", callback_data=f"givesub:month:{uid}"),
     )
     b.row(InlineKeyboardButton(text="👑 Безлимит", callback_data=f"givesub:unlim:{uid}"))
     b.row(
         InlineKeyboardButton(text="➕ +5 слотов", callback_data=f"addslots:{uid}:5"),
+        InlineKeyboardButton(text="➖ −5 слотов", callback_data=f"takeslots:{uid}:5"),
+    )
+    b.row(
+        InlineKeyboardButton(text="🚫 Забрать подписку", callback_data=f"takesub:{uid}"),
         InlineKeyboardButton(text="🔍 Инфо", callback_data=f"uinfo:{uid}"),
     )
+    b.row(InlineKeyboardButton(text="🚫 Бан", callback_data=f"banuser:{uid}"))
+    return b.as_markup()
+
+
+def bot_manage_kb(bot_id: int):
+    b = InlineKeyboardBuilder()
+    b.row(
+        InlineKeyboardButton(text="⏸ Стоп", callback_data=f"botstop:{bot_id}"),
+        InlineKeyboardButton(text="▶️ Старт", callback_data=f"botstart:{bot_id}"),
+    )
+    b.row(InlineKeyboardButton(text="🗑 Удалить", callback_data=f"botdel:{bot_id}"))
+    b.row(InlineKeyboardButton(text="« К списку", callback_data="mybots"))
+    return b.as_markup()
+
+def profile_kb():
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🔗 Рефка", callback_data="ref"))
+    b.row(InlineKeyboardButton(text="📦 Экспорт сессий", callback_data="export_all"))
+    b.row(InlineKeyboardButton(text="📊 Стата паков", callback_data="packstats"))
+    b.row(InlineKeyboardButton(text="« Назад", callback_data="main"))
     return b.as_markup()
